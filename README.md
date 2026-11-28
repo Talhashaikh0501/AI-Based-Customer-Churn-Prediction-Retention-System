@@ -1,0 +1,2 @@
+# AI-Based-Customer-Churn-Prediction-Retention-System
+An AI-powered Customer Churn Prediction &amp; Retention System that uses machine learning to identify customers at risk of leaving, analyze churn patterns,and generate data-driven insights to improve customer retention. Helps businesses make smarter decisions, reduce customer loss, and build stronger customer relationships through predictive analytics.
