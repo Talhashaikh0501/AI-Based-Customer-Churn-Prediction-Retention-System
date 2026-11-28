@@ -8,12 +8,14 @@ from churn.data import read_customers, REQUIRED
 from churn.model import train_models, predict_customers
 from churn.retention import enrich_predictions
 from churn.explain import global_importance, local_shap
+from churn.storage import save_model, load_model, delete_model
+from churn.ui import theme, hero, manual_customer, risk_chart, prediction_card
 
 st.set_page_config(page_title="ChurnGuard | Customer Intelligence",page_icon="📊",layout="wide")
-st.markdown("""<style>.block-container{padding-top:2rem;max-width:1450px}[data-testid="stMetric"]{border:1px solid #64748b44;border-radius:16px;padding:16px}h1,h2{letter-spacing:-.03em}</style>""",unsafe_allow_html=True)
+theme()
 st.sidebar.title("ChurnGuard")
 st.sidebar.caption("AI-powered customer intelligence")
-page=st.sidebar.radio("Workspace",["Overview","Customer Insights","Train & Evaluate","Predictions","Retention Campaigns","Explainability","Data Explorer"])
+page=st.sidebar.radio("Workspace",["Overview","Customer Insights","Train & Evaluate","Predictions","Individual Prediction","Retention Campaigns","Explainability","Data Explorer"])
 st.title("Customer Churn Intelligence")
 st.caption("Project 13 · Talha Shaikh")
 @st.cache_data
@@ -37,6 +39,14 @@ if st.session_state.get("dataset")!=key:
     st.session_state["dataset"]=key
     st.session_state.pop("trained",None)
     st.session_state.pop("importance",None)
+    st.session_state.pop("manual_result",None)
+    st.session_state.pop("save_warning",None)
+    try:
+        restored=load_model(key)
+        if restored is not None:
+            st.session_state["trained"]=restored
+    except Exception:
+        st.sidebar.warning("Saved model could not be restored. Please retrain.")
 trained=st.session_state.get("trained")
 st.sidebar.success(f"{len(df):,} customers loaded")
 def require_model():
@@ -49,6 +59,7 @@ def score(data):
 def download(data,name):
     st.download_button("Download CSV",data.to_csv(index=False).encode(),name,"text/csv")
 if page=="Overview":
+    hero("Retention command center","Understand customer behavior and prioritize proactive outreach.")
     a,b,c,d=st.columns(4)
     a.metric("Customers",f"{len(df):,}")
     b.metric("Historical churn",f"{df.Churn.mean():.1%}" if "Churn" in df else "Unknown")
@@ -61,7 +72,14 @@ if page=="Overview":
     if trained:
         scored=score(df)
         st.subheader("Predicted risk distribution")
-        st.bar_chart(scored.RiskCategory.value_counts().reindex(["Low","Medium","High"],fill_value=0))
+        active=scored.loc[scored.Churn.eq(0)] if "Churn" in scored else scored
+        high=active.loc[active.RiskCategory.eq("High")]
+        a,b,c=st.columns(3)
+        a.metric("High-risk active customers",len(high))
+        b.metric("Expected churn count (estimate)",f"{active.ChurnProbability.sum():.1f}")
+        c.metric("High-risk monthly billing",f"${high.MonthlyCharges.sum():,.2f}")
+        st.plotly_chart(risk_chart(scored),use_container_width=True)
+        st.caption("Billing exposure is not a forecast of lost revenue.")
         st.caption("Scores on historical records are illustrative; use new active customers for campaigns.")
 elif page=="Customer Insights":
     if "Churn" not in df:
@@ -80,11 +98,31 @@ elif page=="Train & Evaluate":
             with st.spinner("Training models..."):
                 st.session_state["trained"]=train_models(df)
                 st.session_state.pop("importance",None)
+                st.session_state.pop("manual_result",None)
+                st.session_state.pop("save_warning",None)
+                try:
+                    save_model(key,st.session_state["trained"])
+                except Exception as exc:
+                    st.session_state["save_warning"]=str(exc)
             st.rerun()
         except Exception as e:
             st.error(str(e))
     if trained:
         st.success("Selected model: "+trained["name"])
+        if st.session_state.get("save_warning"):
+            st.warning("Model could not be saved: "+st.session_state["save_warning"])
+        if st.button("Delete saved model and reset"):
+            delete_model(key)
+            for k in ["trained","importance","manual_result","save_warning"]:
+                st.session_state.pop(k,None)
+            st.rerun()
+        from sklearn.metrics import roc_curve, precision_recall_curve
+        probs=trained["model"].predict_proba(trained["test_X"])[:,1]
+        fpr,tpr,_=roc_curve(trained["test_y"],probs)
+        precision,recall,_=precision_recall_curve(trained["test_y"],probs)
+        left,right=st.columns(2)
+        left.plotly_chart(px.line(x=fpr,y=tpr,labels={"x":"False positive rate","y":"True positive rate"},title="Test ROC curve"),use_container_width=True)
+        right.plotly_chart(px.line(x=recall,y=precision,labels={"x":"Recall","y":"Precision"},title="Test precision-recall curve"),use_container_width=True)
         st.dataframe(trained["leaderboard"],hide_index=True)
         cols=st.columns(5)
         for col,(name,value) in zip(cols,trained["metrics"].items()):
@@ -114,8 +152,28 @@ elif page=="Predictions":
     st.write("Retention triggers:",row.RetentionFactors)
     st.info(row.RetentionAction)
     st.caption("Low <30%, medium 30–<70%, high ≥70%. Probabilities are model estimates, not guarantees.")
-    st.dataframe(scored[["customerID","ChurnProbability","RiskCategory","RetentionAction"]],hide_index=True)
+    risk_filter=st.multiselect("Filter risk",["High","Medium","Low"],default=["High","Medium","Low"])
+    search=st.text_input("Search customer ID")
+    scored=scored.loc[scored.RiskCategory.isin(risk_filter)&scored.customerID.astype(str).str.contains(search,case=False,regex=False)].sort_values("ChurnProbability",ascending=False)
+    st.dataframe(scored[["customerID","ChurnProbability","RiskCategory","RetentionAction"]],hide_index=True,column_config={"ChurnProbability":st.column_config.ProgressColumn("Churn probability",min_value=0,max_value=1,format="%.2f")})
     download(scored,"churn_predictions.csv")
+elif page=="Individual Prediction":
+    require_model()
+    hero("Individual risk assessment","Enter a new customer profile for a personalized risk score.")
+    try:
+        entered=manual_customer(df)
+        if entered is not None:
+            st.session_state["manual_result"]=entered
+        if "manual_result" in st.session_state:
+            entered=st.session_state["manual_result"]
+            result=score(entered)
+            prediction_card(result.iloc[0])
+            download(result,"individual_prediction.csv")
+            if st.button("Explain this prediction"):
+                factors=local_shap(trained,entered).head(15)
+                st.plotly_chart(px.bar(factors,x="Contribution",y="Feature",orientation="h",color="Contribution"),use_container_width=True)
+    except Exception as e:
+        st.error(str(e))
 elif page=="Retention Campaigns":
     require_model()
     new=st.file_uploader("Optional active-customer CSV",type="csv",key="campaign")
@@ -133,7 +191,15 @@ elif page=="Retention Campaigns":
     risk=st.multiselect("Risk categories",["High","Medium","Low"],default=["High","Medium"])
     scored=scored.loc[scored.RiskCategory.isin(risk)].sort_values("ChurnProbability",ascending=False)
     cols=["customerID","ChurnProbability","RiskCategory","RetentionFactors","RetentionAction"]
-    st.metric("Campaign candidates",len(scored))
+    limit=st.number_input("Maximum campaign contacts",min_value=1,value=max(1,len(scored)),step=1)
+    scored=scored.head(int(limit)).copy()
+    scored["PriorityRank"]=range(1,len(scored)+1)
+    scored["SuggestedChannel"]=scored.RiskCategory.map({"High":"Personal phone call","Medium":"Email or SMS","Low":"Routine engagement"})
+    cols=["PriorityRank"]+cols+["SuggestedChannel"]
+    a,b,c=st.columns(3)
+    a.metric("Campaign candidates",len(scored))
+    b.metric("High-risk contacts",int(scored.RiskCategory.eq("High").sum()))
+    c.metric("Monthly billing exposure",f"${scored.MonthlyCharges.sum():,.2f}")
     st.dataframe(scored[cols],hide_index=True)
     download(scored[cols],"retention_campaign.csv")
     st.caption("Business rules suggest actions; campaign effectiveness requires controlled testing.")
