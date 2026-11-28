@@ -89,6 +89,10 @@ elif page=="Customer Insights":
     group=df.groupby(field,dropna=False).Churn.agg(["size","mean"]).reset_index().rename(columns={"size":"Customers","mean":"Churn rate"})
     st.plotly_chart(px.bar(group,x=field,y="Churn rate",title="Historical churn by segment"),use_container_width=True)
     st.dataframe(group,hide_index=True)
+    left,right=st.columns(2)
+    left.plotly_chart(px.histogram(df,x="tenure",color=df.Churn.map({0:"Stayed",1:"Churned"}),barmode="overlay",title="Subscription tenure by outcome"),use_container_width=True)
+    right.plotly_chart(px.box(df,x=df.Churn.map({0:"Stayed",1:"Churned"}),y="MonthlyCharges",title="Monthly charges by outcome"),use_container_width=True)
+    download(group,"customer_segment_report.csv")
     st.caption("Associations are not causal evidence.")
 elif page=="Train & Evaluate":
     st.subheader("Model comparison")
@@ -124,6 +128,8 @@ elif page=="Train & Evaluate":
         left.plotly_chart(px.line(x=fpr,y=tpr,labels={"x":"False positive rate","y":"True positive rate"},title="Test ROC curve"),use_container_width=True)
         right.plotly_chart(px.line(x=recall,y=precision,labels={"x":"Recall","y":"Precision"},title="Test precision-recall curve"),use_container_width=True)
         st.dataframe(trained["leaderboard"],hide_index=True)
+        download(trained["leaderboard"],"model_comparison.csv")
+        st.download_button("Download test metrics",pd.DataFrame([trained["metrics"]]).to_csv(index=False),"test_metrics.csv","text/csv")
         cols=st.columns(5)
         for col,(name,value) in zip(cols,trained["metrics"].items()):
             col.metric(name,f"{value:.1%}")
@@ -221,7 +227,10 @@ elif page=="Explainability":
             st.error(str(e))
     st.caption("Feature contributions explain model behavior, not causal effects.")
 else:
-    st.dataframe(df,hide_index=True)
+    query=st.text_input("Search customer records")
+    view=df.loc[df.customerID.astype(str).str.contains(query,case=False,regex=False)]
+    st.metric("Matching records",len(view))
+    st.dataframe(view,hide_index=True)
     st.subheader("Missing values")
     st.dataframe(df.isna().sum().rename("Missing").reset_index())
     download(df,"cleaned_customers.csv")
