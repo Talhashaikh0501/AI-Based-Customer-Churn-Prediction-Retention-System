@@ -8,3 +8,5 @@ models/*.joblib
 data/*.csv
 data/*.tmp
 .pytest_cache/
+
+models/*.tmp
